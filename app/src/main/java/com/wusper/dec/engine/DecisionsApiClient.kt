@@ -2,6 +2,7 @@ package com.wusper.dec.engine
 
 import com.wusper.dec.model.AppConfig
 import com.wusper.dec.model.AuthHeaderMode
+import com.wusper.dec.model.ImageResolution
 import com.wusper.dec.model.RequestFormat
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -12,6 +13,7 @@ import java.io.InputStreamReader
 import java.io.OutputStreamWriter
 import java.net.HttpURLConnection
 import java.net.URL
+import java.util.zip.GZIPInputStream
 
 sealed class DecisionQuestion {
     abstract val instructions: String
@@ -61,12 +63,19 @@ object DecisionsApiClient {
         textContext: String,
         imageBase64Jpeg: String? = null,
         questions: Map<String, DecisionQuestion>,
+        imageResolutionOverride: ImageResolution? = null,
     ): DecisionBatchResponse = withContext(Dispatchers.IO) {
         require(config.isApiConfigured) { "請先設定模型網址、模型名稱與 API Key" }
         val startMs = System.currentTimeMillis()
         when (config.requestFormat) {
             RequestFormat.GEMINI_DECISION_2 -> {
-                val payload = buildGeminiDecision2Payload(config, textContext, imageBase64Jpeg, questions)
+                val payload = buildGeminiDecision2Payload(
+                    config = config,
+                    textContext = textContext,
+                    imageBase64Jpeg = imageBase64Jpeg,
+                    questions = questions,
+                    imageResolutionOverride = imageResolutionOverride,
+                )
                 parseDecisionsResponse(postJson(config, payload.toString()), startMs)
             }
             RequestFormat.OPENROUTER_DECISIONS -> {
@@ -110,14 +119,15 @@ object DecisionsApiClient {
     /**
      * Official Google Gemini Decision 2 request format (`POST /v1beta/decisions`).
      * Only includes applicable fields: `model`, `input`, and `questions`.
-     * Excludes generative/chat parameters (temperature, max_tokens, response_format, system_instruction, etc.).
      */
     internal fun buildGeminiDecision2Payload(
         config: AppConfig,
         textContext: String,
         imageBase64Jpeg: String?,
         questions: Map<String, DecisionQuestion>,
+        imageResolutionOverride: ImageResolution? = null,
     ): JSONObject {
+        val resolution = (imageResolutionOverride ?: config.imageResolution).id
         val inputArr = JSONArray().apply {
             put(
                 JSONObject().apply {
@@ -131,7 +141,7 @@ object DecisionsApiClient {
                         put("type", "image")
                         put("data", imageBase64Jpeg)
                         put("mime_type", "image/jpeg")
-                        put("resolution", config.imageResolution.id)
+                        put("resolution", resolution)
                     },
                 )
             }
@@ -183,8 +193,6 @@ object DecisionsApiClient {
 
     /**
      * Official OpenRouter Decisions API request format (`POST /api/v1/decisions`).
-     * Uses `state` (string or multimodal array with `image_url`) and `questions`.
-     * Excludes Google-only `input`/`resolution` and generative chat parameters.
      */
     internal fun buildOpenRouterDecisionsPayload(
         config: AppConfig,
@@ -256,11 +264,7 @@ object DecisionsApiClient {
 
     /**
      * Official OpenAI Chat Completions compatible request format (`POST .../chat/completions`).
-     * Strictly removes inapplicable/model-restricted parameters per official OpenAI & Gemini OpenAI-compat docs:
-     * - No `temperature` (unsupported on reasoning models and inapplicable to deterministic decision routing)
-     * - No `response_format` (not universally supported across reasoning/vision/custom OpenAI-compatible endpoints)
-     * - No deprecated `max_tokens`, `n`, `top_p`, `frequency_penalty`, `presence_penalty`, or `resolution`
-     * Keeps only the universally valid `model` + `messages` schema.
+     * Keeps only universally valid `model` + `messages` fields (inapplicable params stripped).
      */
     internal fun buildOpenAiCompatPayload(
         config: AppConfig,
@@ -427,36 +431,53 @@ object DecisionsApiClient {
         return JSONObject()
     }
 
+    /**
+     * Reuses persistent Keep-Alive TLS sockets by draining & closing the response stream
+     * instead of calling conn.disconnect() on 2xx responses, plus gzip response decoding.
+     */
     private fun postJson(config: AppConfig, body: String): String {
         val url = URL(config.endpointUrl.trim())
+        val bodyBytes = body.toByteArray(Charsets.UTF_8)
         val conn = (url.openConnection() as HttpURLConnection).apply {
             requestMethod = "POST"
-            connectTimeout = 20_000
-            readTimeout = 45_000
+            connectTimeout = 15_000
+            readTimeout = 35_000
             doOutput = true
+            setFixedLengthStreamingMode(bodyBytes.size)
             setRequestProperty("Content-Type", "application/json; charset=utf-8")
             setRequestProperty("Accept", "application/json")
+            setRequestProperty("Accept-Encoding", "gzip")
+            setRequestProperty("Connection", "keep-alive")
             when (config.authHeaderMode) {
                 AuthHeaderMode.X_GOOG_API_KEY -> setRequestProperty("x-goog-api-key", config.apiKey.trim())
                 AuthHeaderMode.BEARER -> setRequestProperty("Authorization", "Bearer ${config.apiKey.trim()}")
             }
         }
+        var shouldDisconnect = false
         try {
-            OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use { it.write(body) }
+            conn.outputStream.use { it.write(bodyBytes) }
             val code = conn.responseCode
-            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
-            val text = if (stream != null) {
-                BufferedReader(InputStreamReader(stream, Charsets.UTF_8)).use { it.readText() }
+            val rawStream = if (code in 200..299) conn.inputStream else conn.errorStream
+            val isGzip = conn.contentEncoding?.equals("gzip", ignoreCase = true) == true
+            val text = if (rawStream != null) {
+                val decodedStream = if (isGzip) GZIPInputStream(rawStream) else rawStream
+                BufferedReader(InputStreamReader(decodedStream, Charsets.UTF_8)).use { it.readText() }
             } else {
                 ""
             }
             if (code !in 200..299) {
+                shouldDisconnect = true
                 val snippet = text.take(240).replace("\n", " ")
                 throw IllegalStateException("HTTP $code: $snippet")
             }
             return text
+        } catch (t: Throwable) {
+            shouldDisconnect = true
+            throw t
         } finally {
-            conn.disconnect()
+            if (shouldDisconnect) {
+                conn.disconnect()
+            }
         }
     }
 }

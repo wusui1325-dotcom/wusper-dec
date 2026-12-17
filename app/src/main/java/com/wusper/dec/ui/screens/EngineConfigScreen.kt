@@ -79,7 +79,7 @@ fun EngineConfigScreen(
             icon = Icons.Rounded.Loop,
             title = "最大輪數上限",
             helpTitle = "最大輪數（預設 200，上限 5000）",
-            helpText = "每輪包含多次子決策（動作路由 → 5 區定位 → 255/256 格定位 → 可選微距複核）後執行一次實際操作。達上限或模型判定任務完成時自動停止。",
+            helpText = "每輪以並行決策先一次完成「動作路由＋5 大區定位」，再執行 255/256 格精準定位與操作。達上限或模型判定任務完成時自動停止。",
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -132,7 +132,7 @@ fun EngineConfigScreen(
             icon = Icons.Rounded.GridOn,
             title = "空間格網與決策邏輯",
             helpTitle = "255 格 vs 256 格",
-            helpText = "Gemini Decision 2 單次 choice 最多支援 255 個選項，因此 255 格（15×17）可在單次請求完成精準定位；若切換 256 格（16×16），系統會自動先做上下半區布林判定再進行 128 格單選。",
+            helpText = "Gemini Decision 2 單次 choice 最多支援 255 個選項，因此 255 格（15×17）可在單次請求完成精準定位（最快）；256 格（16×16）會自動分上下半區 128 格兩段判定。",
         ) {
             FlatSegmentedCapsule(
                 options = GridMode.entries.map { it to it.label },
@@ -146,43 +146,46 @@ fun EngineConfigScreen(
                 label = "低信心微距複核 (3×3)",
                 checked = config.microZoomEnabled,
                 onCheckedChange = { v -> ConfigStore.update(context) { it.copy(microZoomEnabled = v) } },
-                helpText = "當 255/256 格定位信心低於門檻時，自動放大目標周圍區域並再進行一次 3×3 九宮格精準複核。",
+                helpText = "預設關閉以維持極速。開啟後，當 255/256 格信心低於門檻時，會多花一次請求放大 3×3 九宮格二次複核。",
             )
             FlatToggleRow(
                 icon = Icons.Rounded.MyLocation,
                 label = "顯示點擊準星",
                 checked = config.showTapMarker,
                 onCheckedChange = { v -> ConfigStore.update(context) { it.copy(showTapMarker = v) } },
-                helpText = "每次執行點擊前於目標座標短暫閃現極簡黑白準星，方便觀察落點。",
+                helpText = "執行點擊時於目標座標非阻塞閃現極簡黑白準星，方便觀察落點且不拖慢速度。",
             )
 
-            Spacer(Modifier.height(8.dp))
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Icon(Icons.Rounded.Tune, contentDescription = null, tint = c.muted, modifier = Modifier.size(16.dp))
-                Spacer(Modifier.width(6.dp))
-                Text(
-                    text = "複核門檻 ${(config.confidenceThreshold * 100).roundToInt()}%",
-                    color = c.ink,
-                    fontSize = 12.5.sp,
-                    fontWeight = FontWeight.SemiBold,
-                )
-                Spacer(Modifier.width(6.dp))
-                HelpCircleButton(
-                    title = "複核信心門檻",
-                    explanation = "精準格網回傳的最高機率若低於此門檻，即觸發 3×3 微距二次定位。",
+            if (config.microZoomEnabled) {
+                Spacer(Modifier.height(8.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Rounded.Tune, contentDescription = null, tint = c.muted, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        text = "複核門檻 ${(config.confidenceThreshold * 100).roundToInt()}%",
+                        color = c.ink,
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    HelpCircleButton(
+                        title = "複核信心門檻",
+                        explanation = "精準格網回傳的最高機率若低於此門檻，即觸發 3×3 微距二次定位。",
+                    )
+                }
+                Slider(
+                    value = config.confidenceThreshold,
+                    onValueChange = { v -> ConfigStore.update(context) { it.copy(confidenceThreshold = v) } },
+                    valueRange = 0.15f..0.85f,
+                    colors = SliderDefaults.colors(
+                        thumbColor = c.ink,
+                        activeTrackColor = c.ink,
+                        inactiveTrackColor = c.wash,
+                    ),
                 )
             }
-            Slider(
-                value = config.confidenceThreshold,
-                onValueChange = { v -> ConfigStore.update(context) { it.copy(confidenceThreshold = v) } },
-                valueRange = 0.30f..0.90f,
-                colors = SliderDefaults.colors(
-                    thumbColor = c.ink,
-                    activeTrackColor = c.ink,
-                    inactiveTrackColor = c.wash,
-                ),
-            )
 
+            Spacer(Modifier.height(8.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Icon(Icons.Rounded.Timer, contentDescription = null, tint = c.muted, modifier = Modifier.size(16.dp))
                 Spacer(Modifier.width(6.dp))
@@ -196,10 +199,10 @@ fun EngineConfigScreen(
             Slider(
                 value = config.stepDelayMs.toFloat(),
                 onValueChange = { v ->
-                    val ms = ((v / 100f).roundToInt() * 100L).coerceIn(300L, 5000L)
+                    val ms = ((v / 50f).roundToInt() * 50L).coerceIn(100L, 3000L)
                     ConfigStore.update(context) { it.copy(stepDelayMs = ms) }
                 },
-                valueRange = 300f..5000f,
+                valueRange = 100f..3000f,
                 colors = SliderDefaults.colors(
                     thumbColor = c.ink,
                     activeTrackColor = c.ink,

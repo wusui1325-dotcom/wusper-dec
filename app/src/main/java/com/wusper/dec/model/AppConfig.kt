@@ -115,9 +115,9 @@ enum class GridMode(
 }
 
 enum class ImageResolution(val id: String, val label: String, val maxDimPx: Int) {
-    LOW("low", "低", 720),
-    MEDIUM("medium", "中", 1080),
-    HIGH("high", "高", 1440);
+    LOW("low", "低", 640),
+    MEDIUM("medium", "中", 840),
+    HIGH("high", "高", 1200);
 
     companion object {
         fun fromId(id: String?): ImageResolution =
@@ -144,9 +144,9 @@ data class AppConfig(
     val authHeaderMode: AuthHeaderMode = ProviderPreset.GEMINI_DECISION_2.defaultAuthMode,
     val maxRounds: Int = 200,
     val gridMode: GridMode = GridMode.GRID_255,
-    val confidenceThreshold: Float = 0.55f,
-    val microZoomEnabled: Boolean = true,
-    val stepDelayMs: Long = 900L,
+    val confidenceThreshold: Float = 0.30f,
+    val microZoomEnabled: Boolean = false,
+    val stepDelayMs: Long = 300L,
     val imageResolution: ImageResolution = ImageResolution.MEDIUM,
     val showTapMarker: Boolean = true,
     val themeMode: ThemeMode = ThemeMode.SYSTEM,
@@ -210,9 +210,9 @@ object ConfigStore {
                 authHeaderMode = AuthHeaderMode.fromId(prefs.getString(KEY_AUTH_MODE, provider.defaultAuthMode.id)),
                 maxRounds = prefs.getInt(KEY_MAX_ROUNDS, 200).coerceIn(10, 5000),
                 gridMode = GridMode.fromId(prefs.getString(KEY_GRID_MODE, null)),
-                confidenceThreshold = prefs.getFloat(KEY_CONFIDENCE, 0.55f).coerceIn(0.30f, 0.90f),
-                microZoomEnabled = prefs.getBoolean(KEY_MICRO_ZOOM, true),
-                stepDelayMs = prefs.getLong(KEY_STEP_DELAY, 900L).coerceIn(300L, 5000L),
+                confidenceThreshold = prefs.getFloat(KEY_CONFIDENCE, 0.30f).coerceIn(0.15f, 0.85f),
+                microZoomEnabled = prefs.getBoolean(KEY_MICRO_ZOOM, false),
+                stepDelayMs = prefs.getLong(KEY_STEP_DELAY, 300L).coerceIn(100L, 3000L),
                 imageResolution = ImageResolution.fromId(prefs.getString(KEY_RESOLUTION, null)),
                 showTapMarker = prefs.getBoolean(KEY_TAP_MARKER, true),
                 themeMode = ThemeMode.fromId(prefs.getInt(KEY_THEME, 0)),
@@ -228,8 +228,8 @@ object ConfigStore {
         val next = transform(_config.value).let { c ->
             c.copy(
                 maxRounds = c.maxRounds.coerceIn(10, 5000),
-                confidenceThreshold = c.confidenceThreshold.coerceIn(0.30f, 0.90f),
-                stepDelayMs = c.stepDelayMs.coerceIn(300L, 5000L),
+                confidenceThreshold = c.confidenceThreshold.coerceIn(0.15f, 0.85f),
+                stepDelayMs = c.stepDelayMs.coerceIn(100L, 3000L),
             )
         }
         _config.value = next

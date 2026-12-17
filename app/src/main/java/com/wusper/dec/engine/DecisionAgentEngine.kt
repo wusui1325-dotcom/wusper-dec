@@ -10,6 +10,7 @@ import com.wusper.dec.model.CoarseRegion
 import com.wusper.dec.model.ConfigStore
 import com.wusper.dec.model.DecisionStepRecord
 import com.wusper.dec.model.GridMode
+import com.wusper.dec.model.ImageResolution
 import com.wusper.dec.model.RoundLog
 import com.wusper.dec.service.WusperAccessibilityService
 import kotlinx.coroutines.CancellationException
@@ -112,16 +113,15 @@ object DecisionAgentEngine {
     }
 
     private suspend fun runLoop(task: String) {
-        val history = ArrayDeque<String>(12)
+        val history = ArrayDeque<String>(10)
         var consecutiveStuck = 0
         var consecutiveErrors = 0
 
         try {
             val initialMax = ConfigStore.config.value.maxRounds.coerceIn(10, 5000)
             for (round in 1..initialMax) {
-                // Respect pause state
                 while (_session.value.state == AgentState.PAUSED) {
-                    delay(200L)
+                    delay(150L)
                 }
                 if (_session.value.state != AgentState.RUNNING) break
 
@@ -137,9 +137,9 @@ object DecisionAgentEngine {
                     )
                 }
 
-                // Hide overlay briefly so screenshot is unobstructed
+                // Briefly hide overlay (35ms = ~2 frames) so screenshot is unobstructed
                 overlayVisibilityHook?.invoke(true)
-                delay(90L)
+                delay(35L)
                 val screenshot = service.captureScreen()
                 overlayVisibilityHook?.invoke(false)
 
@@ -159,7 +159,7 @@ object DecisionAgentEngine {
                         }
                         break
                     }
-                    delay(1000L)
+                    delay(800L)
                     continue
                 }
 
@@ -183,7 +183,7 @@ object DecisionAgentEngine {
                             (roundLog.coarseRegion?.let { "(${it.id}/${roundLog.fineCellCode ?: "-"})" } ?: "") +
                             (roundLog.inputText?.let { "[\"$it\"]" } ?: ""),
                     )
-                    while (history.size > 10) history.removeFirst()
+                    while (history.size > 8) history.removeFirst()
 
                     if (roundLog.actionType == ActionType.COMPLETE) {
                         _session.update {
@@ -226,7 +226,7 @@ object DecisionAgentEngine {
                         }
                         break
                     }
-                    delay(1500L)
+                    delay(1200L)
                 } finally {
                     screenshot.recycle()
                 }
@@ -251,85 +251,135 @@ object DecisionAgentEngine {
 
         val screenW = screenshot.width
         val screenH = screenshot.height
-        val uiSummary = service.collectUiSummary()
+        val uiSummary = service.collectUiSummary(maxItems = 18)
         val historyLine = if (history.isEmpty()) "None" else history.joinToString(" -> ")
         val sharedContext = buildString {
-            append("User Task: ").append(task).append("\n")
-            append("Round: ").append(round).append(" / ").append(config.maxRounds).append("\n")
-            append("Screen: ").append(screenW).append("x").append(screenH).append("\n")
-            append("Recent Actions: ").append(historyLine).append("\n")
+            append("Task: ").append(task).append("\n")
+            append("Round: ").append(round).append("/").append(config.maxRounds).append("\n")
+            append("History: ").append(historyLine).append("\n")
             if (uiSummary.isNotBlank()) append(uiSummary).append("\n")
         }
 
         // ------------------------------------------------------------------
-        // Sub-Decision 1: Parallel Routing + Completion + Stuck + Progress
+        // Sub-Decision 1 (Fused Parallel Pass):
+        // Routing + Completion + Stuck + Wait + Progress + 5-Region (+ Text Candidate)
+        // Eliminates separate HTTP round-trips for coarse region & text selection!
         // ------------------------------------------------------------------
-        _session.update { it.copy(statusLine = "R$round · 決策動作類型…") }
-        val fullImgB64 = GridOverlayRenderer.encodeJpegBase64(screenshot, config.imageResolution.maxDimPx)
-        val routingRes = DecisionsApiClient.evaluate(
+        _session.update { it.copy(statusLine = "R$round · 並行路由＋5區判定…") }
+        val coarseMaxDim = minOf(config.imageResolution.maxDimPx, 720)
+        val coarseBitmap = GridOverlayRenderer.drawCoarseRegionOverlay(screenshot, maxDimPx = coarseMaxDim)
+        val coarseImgB64 = try {
+            GridOverlayRenderer.encodeJpegBase64(coarseBitmap, coarseMaxDim, quality = 65)
+        } finally {
+            coarseBitmap.recycle()
+        }
+
+        val textCandidates = TaskTextExtractor.extractCandidates(task, config.quickSnippets)
+        val textCriteria = if (textCandidates.size > 1) {
+            LinkedHashMap<String, String>(textCandidates.size).apply {
+                textCandidates.forEachIndexed { idx, txt ->
+                    put("t%02d".format(idx + 1), txt)
+                }
+            }
+        } else {
+            null
+        }
+
+        val fusedQuestions = LinkedHashMap<String, DecisionQuestion>().apply {
+            put(
+                "task_completed",
+                DecisionQuestion.Noul(
+                    instructions = "Is the Task fully completed on screen?",
+                    trueDescription = "Goal achieved and visible.",
+                    falseDescription = "More steps needed.",
+                ),
+            )
+            put(
+                "is_stuck",
+                DecisionQuestion.Noul(
+                    instructions = "Is automation stuck, looping, or blocked by a popup/error?",
+                ),
+            )
+            put(
+                "needs_wait",
+                DecisionQuestion.Noul(
+                    instructions = "Is the screen currently loading/buffering so waiting is best?",
+                ),
+            )
+            put(
+                "action_type",
+                DecisionQuestion.Choice(
+                    instructions = "Best next Android action for the Task.",
+                    criteria = linkedMapOf(
+                        ActionType.TAP.id to "Tap a button, icon, item, or link.",
+                        ActionType.DOUBLE_TAP.id to "Double-tap a target.",
+                        ActionType.LONG_PRESS.id to "Long-press a target.",
+                        ActionType.INPUT_TEXT.id to "Tap an input field and type text.",
+                        ActionType.SWIPE_UP.id to "Scroll down (swipe up).",
+                        ActionType.SWIPE_DOWN.id to "Scroll up / refresh (swipe down).",
+                        ActionType.SWIPE_LEFT.id to "Swipe left to next tab/page.",
+                        ActionType.SWIPE_RIGHT.id to "Swipe right to previous page/drawer.",
+                        ActionType.PRESS_BACK.id to "Android Back button.",
+                        ActionType.PRESS_HOME.id to "Android Home button.",
+                        ActionType.PRESS_RECENTS.id to "Android Recents switcher.",
+                        ActionType.WAIT.id to "Wait for loading.",
+                        ActionType.COMPLETE.id to "Task fully completed.",
+                    ),
+                ),
+            )
+            put(
+                "coarse_region",
+                DecisionQuestion.Choice(
+                    instructions = "Which labeled region contains the target UI element to interact with?",
+                    criteria = GridOverlayRenderer.coarseRegionDescriptionMap(),
+                ),
+            )
+            put(
+                "progress",
+                DecisionQuestion.Score(
+                    instructions = "Progress toward Task.",
+                    criteria = listOf("Not started", "Early", "Halfway", "Almost done", "Done"),
+                ),
+            )
+            if (textCriteria != null) {
+                put(
+                    "input_candidate",
+                    DecisionQuestion.Choice(
+                        instructions = "If typing text now, which candidate string should be entered?",
+                        criteria = textCriteria,
+                    ),
+                )
+            }
+        }
+
+        val fusedRes = DecisionsApiClient.evaluate(
             config = config,
             textContext = sharedContext,
-            imageBase64Jpeg = fullImgB64,
-            questions = mapOf(
-                "task_completed" to DecisionQuestion.Noul(
-                    instructions = "Has the User Task been completely achieved on the current screen?",
-                    trueDescription = "The requested goal is clearly finished and visible on screen.",
-                    falseDescription = "More steps are needed or the goal is not yet reached.",
-                ),
-                "is_stuck" to DecisionQuestion.Noul(
-                    instructions = "Is the automation stuck, repeating ineffective actions, or blocked by a popup/error?",
-                ),
-                "needs_wait" to DecisionQuestion.Noul(
-                    instructions = "Is the screen currently loading, buffering, or mid-transition so waiting is best?",
-                ),
-                "action_type" to DecisionQuestion.Choice(
-                    instructions = "Choose the single best next Android action to advance the User Task.",
-                    criteria = linkedMapOf(
-                        ActionType.TAP.id to "Tap a visible button, icon, list item, link, or UI control.",
-                        ActionType.DOUBLE_TAP.id to "Double-tap a target that specifically requires double tap.",
-                        ActionType.LONG_PRESS.id to "Long-press a target to open a context menu or selection.",
-                        ActionType.INPUT_TEXT.id to "Tap an input field and type text required by the task.",
-                        ActionType.SWIPE_UP.id to "Scroll down the page (finger swipes upward).",
-                        ActionType.SWIPE_DOWN.id to "Scroll up or pull-to-refresh (finger swipes downward).",
-                        ActionType.SWIPE_LEFT.id to "Swipe left to next tab/page/card.",
-                        ActionType.SWIPE_RIGHT.id to "Swipe right to previous page or open drawer.",
-                        ActionType.PRESS_BACK.id to "Press Android Back to close popup/keyboard or go back.",
-                        ActionType.PRESS_HOME.id to "Go to Android Home screen to switch apps.",
-                        ActionType.PRESS_RECENTS.id to "Open Android Recents app switcher.",
-                        ActionType.WAIT.id to "Wait for content or animation to finish loading.",
-                        ActionType.COMPLETE.id to "User Task is fully completed; no further action needed.",
-                    ),
-                ),
-                "progress" to DecisionQuestion.Score(
-                    instructions = "Rate overall progress toward completing the User Task.",
-                    criteria = listOf(
-                        "0: Not started or wrong screen",
-                        "1: Early navigation",
-                        "2: Halfway there",
-                        "3: Almost complete",
-                        "4: Fully completed",
-                    ),
-                ),
-            ),
+            imageBase64Jpeg = coarseImgB64,
+            questions = fusedQuestions,
+            imageResolutionOverride = ImageResolution.LOW,
         )
-        totalTokens += routingRes.totalInputTokens
+        totalTokens += fusedRes.totalInputTokens
 
-        val completedProb = routingRes.answers["task_completed"]?.noul ?: 0f
-        val stuckProb = routingRes.answers["is_stuck"]?.noul ?: 0f
-        val waitProb = routingRes.answers["needs_wait"]?.noul ?: 0f
-        val actionAns = routingRes.answers["action_type"]
-        val progressScore = routingRes.answers["progress"]?.score ?: 0f
+        val completedProb = fusedRes.answers["task_completed"]?.noul ?: 0f
+        val stuckProb = fusedRes.answers["is_stuck"]?.noul ?: 0f
+        val waitProb = fusedRes.answers["needs_wait"]?.noul ?: 0f
+        val actionAns = fusedRes.answers["action_type"]
+        val progressScore = fusedRes.answers["progress"]?.score ?: 0f
+        val coarseAns = fusedRes.answers["coarse_region"]
 
         var chosenAction = ActionType.fromId(actionAns?.choice)
         val actionConf = actionAns?.confidence ?: 0f
+        val chosenRegion = CoarseRegion.fromId(coarseAns?.choice)
+        val coarseConf = coarseAns?.confidence ?: 0f
 
         subDecisions.add(
             DecisionStepRecord(
-                stage = "路由判定",
-                questionType = "choice+noul+score",
-                outcome = chosenAction.label,
-                confidence = actionConf,
-                latencyMs = routingRes.latencyMs,
+                stage = "路由＋5區",
+                questionType = "parallel(${fusedQuestions.size})",
+                outcome = if (chosenAction.requiresTargetPoint) "${chosenAction.label}·${chosenRegion.label}" else chosenAction.label,
+                confidence = if (chosenAction.requiresTargetPoint) minOf(actionConf, coarseConf) else actionConf,
+                latencyMs = fusedRes.latencyMs,
             ),
         )
 
@@ -357,9 +407,7 @@ object DecisionAgentEngine {
             logicNote = "偵測載入中自動等待"
         }
 
-        // ------------------------------------------------------------------
-        // Non-positional actions: execute immediately
-        // ------------------------------------------------------------------
+        // Non-positional actions: execute immediately (only 1 API call total!)
         if (!chosenAction.requiresTargetPoint) {
             executeNonPositionalAction(chosenAction, service, screenW, screenH)
             _session.update {
@@ -383,44 +431,7 @@ object DecisionAgentEngine {
         }
 
         // ------------------------------------------------------------------
-        // Sub-Decision 2: Coarse Region (TOP_LEFT / TOP_RIGHT / BOTTOM_LEFT / BOTTOM_RIGHT / CENTER)
-        // ------------------------------------------------------------------
-        _session.update { it.copy(statusLine = "R$round · 區域判定 (5區)…") }
-        val coarseBitmap = GridOverlayRenderer.drawCoarseRegionOverlay(screenshot)
-        val coarseB64 = try {
-            GridOverlayRenderer.encodeJpegBase64(coarseBitmap, config.imageResolution.maxDimPx)
-        } finally {
-            coarseBitmap.recycle()
-        }
-
-        val coarseRes = DecisionsApiClient.evaluate(
-            config = config,
-            textContext = "$sharedContext\nNext Action: ${chosenAction.id}. Locate the exact UI target to interact with.",
-            imageBase64Jpeg = coarseB64,
-            questions = mapOf(
-                "coarse_region" to DecisionQuestion.Choice(
-                    instructions = "Which labeled region on the screen contains the exact UI element to ${chosenAction.id} for the User Task?",
-                    criteria = GridOverlayRenderer.coarseRegionDescriptionMap(),
-                ),
-            ),
-        )
-        totalTokens += coarseRes.totalInputTokens
-        val coarseAns = coarseRes.answers["coarse_region"]
-        val chosenRegion = CoarseRegion.fromId(coarseAns?.choice)
-        val coarseConf = coarseAns?.confidence ?: 0f
-
-        subDecisions.add(
-            DecisionStepRecord(
-                stage = "大區判定",
-                questionType = "choice(5)",
-                outcome = chosenRegion.label,
-                confidence = coarseConf,
-                latencyMs = coarseRes.latencyMs,
-            ),
-        )
-
-        // ------------------------------------------------------------------
-        // Sub-Decision 3: Fine Grid (255 cells 15x17 native, or 256 cells 16x16 split/compat)
+        // Sub-Decision 2: Fine Grid (255 cells 15x17 native, or 256 cells 16x16 split)
         // ------------------------------------------------------------------
         val cropRect = GridMath.coarseRegionRect(chosenRegion, screenW, screenH)
         val cropped = GridOverlayRenderer.cropRegion(screenshot, cropRect)
@@ -432,23 +443,28 @@ object DecisionAgentEngine {
 
         try {
             if (config.gridMode == GridMode.GRID_256 && config.requestFormat.isDecisionsProtocol) {
-                // Gemini Decisions API caps choice at 255 options; for 256 (16x16), split into top/bottom 128 halves
                 _session.update { it.copy(statusLine = "R$round · ${chosenRegion.label} → 256格分半…") }
-                val full256Bitmap = GridOverlayRenderer.drawFineGridOverlay(cropped, 16, 16, startIndex = 1)
+                val full256Bitmap = GridOverlayRenderer.drawFineGridOverlay(
+                    cropped = cropped,
+                    cols = 16,
+                    rows = 16,
+                    startIndex = 1,
+                    maxDimPx = config.imageResolution.maxDimPx,
+                )
                 val full256B64 = try {
-                    GridOverlayRenderer.encodeJpegBase64(full256Bitmap, config.imageResolution.maxDimPx)
+                    GridOverlayRenderer.encodeJpegBase64(full256Bitmap, config.imageResolution.maxDimPx, quality = 68)
                 } finally {
                     full256Bitmap.recycle()
                 }
                 val halfRes = DecisionsApiClient.evaluate(
                     config = config,
-                    textContext = "$sharedContext\nCropped Region: ${chosenRegion.id}. Grid cells 1..128 are top half; 129..256 are bottom half.",
+                    textContext = "$sharedContext\nRegion: ${chosenRegion.id}. Top half=1..128, bottom half=129..256.",
                     imageBase64Jpeg = full256B64,
                     questions = mapOf(
                         "is_top_half" to DecisionQuestion.Noul(
-                            instructions = "Is the exact target UI element in the top half (cells 1 to 128)?",
-                            trueDescription = "Target is in rows 1-8 (cells 1..128).",
-                            falseDescription = "Target is in rows 9-16 (cells 129..256).",
+                            instructions = "Is the target element in the top half (cells 1..128)?",
+                            trueDescription = "Rows 1-8 (1..128).",
+                            falseDescription = "Rows 9-16 (129..256).",
                         ),
                     ),
                 )
@@ -460,31 +476,30 @@ object DecisionAgentEngine {
                     DecisionStepRecord(
                         stage = "256分半",
                         questionType = "noul",
-                        outcome = if (isTopHalf) "上半(1-128)" else "下半(129-256)",
+                        outcome = if (isTopHalf) "上半 1..128" else "下半 129..256",
                         confidence = halfRes.answers["is_top_half"]?.confidence ?: 0.5f,
                         latencyMs = halfRes.latencyMs,
                     ),
                 )
 
-                _session.update { it.copy(statusLine = "R$round · 精準格網 ($startIdx-$endIdx)…") }
-                val criteria128 = LinkedHashMap<String, String>(128)
+                val criteria = LinkedHashMap<String, String>(128)
                 for (i in startIdx..endIdx) {
-                    criteria128[GridMath.formatCellId(i)] = ""
+                    criteria[GridMath.formatCellId(i)] = ""
                 }
                 val fineRes = DecisionsApiClient.evaluate(
                     config = config,
-                    textContext = "$sharedContext\nPick the numbered grid cell ($startIdx..$endIdx) directly on the target element for ${chosenAction.id}.",
+                    textContext = "$sharedContext\nAction: ${chosenAction.id}. Pick numbered cell ($startIdx..$endIdx) on target.",
                     imageBase64Jpeg = full256B64,
                     questions = mapOf(
                         "fine_cell" to DecisionQuestion.Choice(
-                            instructions = "Select the single numbered cell (c001..c256) centered on the UI element to ${chosenAction.id}.",
-                            criteria = criteria128,
+                            instructions = "Pick the numbered cell (${GridMath.formatCellId(startIdx)}..${GridMath.formatCellId(endIdx)}) over the target.",
+                            criteria = criteria,
                         ),
                     ),
                 )
                 totalTokens += fineRes.totalInputTokens
                 val fineAns = fineRes.answers["fine_cell"]
-                selectedCellIndex = GridMath.parseCellIndex(fineAns?.choice) ?: startIdx
+                selectedCellIndex = GridMath.parseCellIndex(fineAns?.choice) ?: ((startIdx + endIdx) / 2)
                 fineConf = fineAns?.confidence ?: 0f
                 subDecisions.add(
                     DecisionStepRecord(
@@ -496,16 +511,19 @@ object DecisionAgentEngine {
                     ),
                 )
             } else {
-                // Native 255-cell single-pass choice (15x17 = 255) or OpenAI-compatible 256-cell
                 val totalCells = config.gridMode.totalCells
-                _session.update {
-                    it.copy(statusLine = "R$round · ${chosenRegion.label} → ${totalCells}格定位…")
-                }
-                val gridBitmap = GridOverlayRenderer.drawFineGridOverlay(cropped, fineCols, fineRows, startIndex = 1)
-                val gridB64 = try {
-                    GridOverlayRenderer.encodeJpegBase64(gridBitmap, config.imageResolution.maxDimPx)
+                _session.update { it.copy(statusLine = "R$round · ${chosenRegion.label} → ${totalCells}格定位…") }
+                val fineBitmap = GridOverlayRenderer.drawFineGridOverlay(
+                    cropped = cropped,
+                    cols = fineCols,
+                    rows = fineRows,
+                    startIndex = 1,
+                    maxDimPx = config.imageResolution.maxDimPx,
+                )
+                val fineB64 = try {
+                    GridOverlayRenderer.encodeJpegBase64(fineBitmap, config.imageResolution.maxDimPx, quality = 68)
                 } finally {
-                    gridBitmap.recycle()
+                    fineBitmap.recycle()
                 }
                 val criteria = LinkedHashMap<String, String>(totalCells)
                 for (i in 1..totalCells) {
@@ -513,11 +531,11 @@ object DecisionAgentEngine {
                 }
                 val fineRes = DecisionsApiClient.evaluate(
                     config = config,
-                    textContext = "$sharedContext\nCropped Region: ${chosenRegion.id}. Pick the exact numbered cell (1..$totalCells) on the target element for ${chosenAction.id}.",
-                    imageBase64Jpeg = gridB64,
+                    textContext = "$sharedContext\nAction: ${chosenAction.id}. Region: ${chosenRegion.id}. Grid 1..$totalCells.",
+                    imageBase64Jpeg = fineB64,
                     questions = mapOf(
                         "fine_cell" to DecisionQuestion.Choice(
-                            instructions = "Select the single numbered grid cell (c001..${GridMath.formatCellId(totalCells)}) directly over the target element to ${chosenAction.id}.",
+                            instructions = "Select numbered cell (c001..${GridMath.formatCellId(totalCells)}) directly over the target to ${chosenAction.id}.",
                             criteria = criteria,
                         ),
                     ),
@@ -543,15 +561,21 @@ object DecisionAgentEngine {
         var targetPoint = GridMath.cellCenterInRect(selectedCellIndex, fineCols, fineRows, cropRect)
 
         // ------------------------------------------------------------------
-        // Sub-Decision 4 (Optional Micro-Zoom Verification on Low Confidence)
+        // Sub-Decision 3 (Optional Micro-Zoom Verification on Very Low Confidence)
         // ------------------------------------------------------------------
         if (config.microZoomEnabled && fineConf < config.confidenceThreshold) {
             _session.update { it.copy(statusLine = "R$round · 低信心微距複核 (3×3)…") }
             val microRect = GridMath.microZoomRectAround(targetPoint, cropRect, fineCols, fineRows, screenW, screenH)
             val microCrop = GridOverlayRenderer.cropRegion(screenshot, microRect)
-            val microGrid = GridOverlayRenderer.drawFineGridOverlay(microCrop, 3, 3, startIndex = 1)
+            val microGrid = GridOverlayRenderer.drawFineGridOverlay(
+                cropped = microCrop,
+                cols = 3,
+                rows = 3,
+                startIndex = 1,
+                maxDimPx = 560,
+            )
             val microB64 = try {
-                GridOverlayRenderer.encodeJpegBase64(microGrid, 720)
+                GridOverlayRenderer.encodeJpegBase64(microGrid, 560, quality = 68)
             } finally {
                 microCrop.recycle()
                 microGrid.recycle()
@@ -560,14 +584,15 @@ object DecisionAgentEngine {
             for (i in 1..9) microCriteria[GridMath.formatCellId(i)] = ""
             val microRes = DecisionsApiClient.evaluate(
                 config = config,
-                textContext = "$sharedContext\nMicro-zoom 3x3 refinement around candidate target.",
+                textContext = "$sharedContext\nMicro-zoom 3x3 around candidate target.",
                 imageBase64Jpeg = microB64,
                 questions = mapOf(
                     "micro_cell" to DecisionQuestion.Choice(
-                        instructions = "Pick the exact cell (c001..c009) centered on the target element.",
+                        instructions = "Pick exact cell (c001..c009) centered on target.",
                         criteria = microCriteria,
                     ),
                 ),
+                imageResolutionOverride = ImageResolution.LOW,
             )
             totalTokens += microRes.totalInputTokens
             val microAns = microRes.answers["micro_cell"]
@@ -584,51 +609,25 @@ object DecisionAgentEngine {
             )
         }
 
-        // ------------------------------------------------------------------
-        // Sub-Decision 5: Text Candidate Selection (when INPUT_TEXT)
-        // ------------------------------------------------------------------
-        var chosenInputText: String? = null
-        if (chosenAction == ActionType.INPUT_TEXT) {
-            val candidates = TaskTextExtractor.extractCandidates(task, config.quickSnippets)
-            if (candidates.size == 1) {
-                chosenInputText = candidates.first()
-            } else if (candidates.size > 1) {
-                val textCriteria = LinkedHashMap<String, String>(candidates.size)
-                candidates.forEachIndexed { idx, txt ->
-                    textCriteria["t%02d".format(idx + 1)] = txt
+        // Resolve text input from fused Sub-Decision 1 (0 extra API calls!)
+        val chosenInputText: String? = if (chosenAction == ActionType.INPUT_TEXT) {
+            when {
+                textCandidates.size == 1 -> textCandidates.first()
+                textCriteria != null -> {
+                    val pickKey = fusedRes.answers["input_candidate"]?.choice
+                    textCriteria[pickKey] ?: textCandidates.firstOrNull()
                 }
-                val textRes = DecisionsApiClient.evaluate(
-                    config = config,
-                    textContext = "$sharedContext\nChoose which text string should be entered into the focused input field.",
-                    imageBase64Jpeg = fullImgB64,
-                    questions = mapOf(
-                        "input_candidate" to DecisionQuestion.Choice(
-                            instructions = "Select the exact text string to type into the input field now.",
-                            criteria = textCriteria,
-                        ),
-                    ),
-                )
-                totalTokens += textRes.totalInputTokens
-                val pickKey = textRes.answers["input_candidate"]?.choice
-                chosenInputText = textCriteria[pickKey] ?: candidates.first()
-                subDecisions.add(
-                    DecisionStepRecord(
-                        stage = "文字候選",
-                        questionType = "choice(${candidates.size})",
-                        outcome = chosenInputText.take(18),
-                        confidence = textRes.answers["input_candidate"]?.confidence ?: 0f,
-                        latencyMs = textRes.latencyMs,
-                    ),
-                )
+                else -> null
             }
+        } else {
+            null
         }
 
         // ------------------------------------------------------------------
-        // Dispatch Positional Action
+        // Dispatch Positional Action (non-blocking tap marker)
         // ------------------------------------------------------------------
         if (config.showTapMarker) {
             tapMarkerHook?.invoke(targetPoint.x, targetPoint.y)
-            delay(140L)
         }
 
         when (chosenAction) {
@@ -637,7 +636,7 @@ object DecisionAgentEngine {
             ActionType.LONG_PRESS -> service.performLongPress(targetPoint.x, targetPoint.y)
             ActionType.INPUT_TEXT -> {
                 service.performTap(targetPoint.x, targetPoint.y)
-                delay(280L)
+                delay(160L)
                 if (!chosenInputText.isNullOrEmpty()) {
                     service.performInputText(chosenInputText)
                 }
@@ -681,14 +680,14 @@ object DecisionAgentEngine {
         val cx = screenW * 0.5f
         val cy = screenH * 0.5f
         when (action) {
-            ActionType.SWIPE_UP -> service.performSwipe(cx, screenH * 0.76f, cx, screenH * 0.24f, 340L)
-            ActionType.SWIPE_DOWN -> service.performSwipe(cx, screenH * 0.28f, cx, screenH * 0.78f, 340L)
-            ActionType.SWIPE_LEFT -> service.performSwipe(screenW * 0.84f, cy, screenW * 0.16f, cy, 300L)
-            ActionType.SWIPE_RIGHT -> service.performSwipe(screenW * 0.16f, cy, screenW * 0.84f, cy, 300L)
+            ActionType.SWIPE_UP -> service.performSwipe(cx, screenH * 0.76f, cx, screenH * 0.24f, 280L)
+            ActionType.SWIPE_DOWN -> service.performSwipe(cx, screenH * 0.28f, cx, screenH * 0.78f, 280L)
+            ActionType.SWIPE_LEFT -> service.performSwipe(screenW * 0.84f, cy, screenW * 0.16f, cy, 260L)
+            ActionType.SWIPE_RIGHT -> service.performSwipe(screenW * 0.16f, cy, screenW * 0.84f, cy, 260L)
             ActionType.PRESS_BACK -> service.performGlobalBack()
             ActionType.PRESS_HOME -> service.performGlobalHome()
             ActionType.PRESS_RECENTS -> service.performGlobalRecents()
-            ActionType.WAIT -> delay(1100L)
+            ActionType.WAIT -> delay(650L)
             else -> Unit
         }
     }
