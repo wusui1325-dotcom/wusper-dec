@@ -2,6 +2,7 @@ package com.wusper.dec
 
 import com.wusper.dec.engine.GridMath
 import com.wusper.dec.engine.TaskTextExtractor
+import com.wusper.dec.model.ActionType
 import com.wusper.dec.model.CoarseRegion
 import com.wusper.dec.model.GridMode
 import org.junit.Assert.assertEquals
@@ -57,5 +58,13 @@ class GridMathTest {
         assertTrue(candidates.contains("Gemini Decision 2"))
         assertTrue(candidates.contains("test@example.com"))
         assertTrue(candidates.contains("Wusper"))
+    }
+
+    @Test
+    fun allActionTypesRoundTrip() {
+        assertTrue(ActionType.entries.size >= 29)
+        for (a in ActionType.entries) {
+            assertEquals(a, ActionType.fromId(a.id))
+        }
     }
 }

@@ -25,17 +25,42 @@ enum class ActionType(
     val label: String,
     val requiresTargetPoint: Boolean,
 ) {
+    // Positional touch & gesture actions
     TAP("tap", "點擊", true),
     DOUBLE_TAP("double_tap", "雙擊", true),
     LONG_PRESS("long_press", "長按", true),
+    DRAG_UP("drag_up", "向上拖曳", true),
+    DRAG_DOWN("drag_down", "向下拖曳", true),
+    DRAG_LEFT("drag_left", "向左拖曳", true),
+    DRAG_RIGHT("drag_right", "向右拖曳", true),
+    PINCH_ZOOM_IN("pinch_zoom_in", "雙指放大", true),
+    PINCH_ZOOM_OUT("pinch_zoom_out", "雙指縮小", true),
+
+    // Text & clipboard actions
     INPUT_TEXT("input_text", "輸入文字", true),
+    CLEAR_TEXT("clear_text", "清空欄位", true),
+    PASTE_TEXT("paste_text", "貼上文字", true),
+    COPY_TEXT("copy_text", "複製文字", false),
+    SUBMIT_ENTER("submit_enter", "送出／搜尋", false),
+
+    // Global scroll & navigation actions
     SWIPE_UP("swipe_up", "上滑捲動", false),
     SWIPE_DOWN("swipe_down", "下滑捲動", false),
     SWIPE_LEFT("swipe_left", "左滑翻頁", false),
     SWIPE_RIGHT("swipe_right", "右滑返回", false),
+    SCROLL_TO_TOP("scroll_to_top", "捲至頂部", false),
+    SCROLL_TO_BOTTOM("scroll_to_bottom", "捲至底部", false),
+
+    // System & hardware-equivalent actions
     PRESS_BACK("press_back", "系統返回", false),
     PRESS_HOME("press_home", "返回主頁", false),
     PRESS_RECENTS("press_recents", "多工視窗", false),
+    OPEN_NOTIFICATIONS("open_notifications", "展開通知欄", false),
+    OPEN_QUICK_SETTINGS("open_quick_settings", "快速設定", false),
+    DISMISS_KEYBOARD("dismiss_keyboard", "收起鍵盤", false),
+    TAKE_SCREENSHOT("take_screenshot", "系統截圖", false),
+
+    // Flow control
     WAIT("wait", "等待載入", false),
     COMPLETE("complete", "任務完成", false);
 

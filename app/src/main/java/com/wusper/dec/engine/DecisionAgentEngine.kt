@@ -137,7 +137,6 @@ object DecisionAgentEngine {
                     )
                 }
 
-                // Briefly hide overlay (35ms = ~2 frames) so screenshot is unobstructed
                 overlayVisibilityHook?.invoke(true)
                 delay(35L)
                 val screenshot = service.captureScreen()
@@ -262,8 +261,7 @@ object DecisionAgentEngine {
 
         // ------------------------------------------------------------------
         // Sub-Decision 1 (Fused Parallel Pass):
-        // Routing + Completion + Stuck + Wait + Progress + 5-Region (+ Text Candidate)
-        // Eliminates separate HTTP round-trips for coarse region & text selection!
+        // Routing (29 actions) + Completion + Stuck + Wait + Progress + 5-Region (+ Text Candidate)
         // ------------------------------------------------------------------
         _session.update { it.copy(statusLine = "R$round · 並行路由＋5區判定…") }
         val coarseMaxDim = minOf(config.imageResolution.maxDimPx, 720)
@@ -312,17 +310,33 @@ object DecisionAgentEngine {
                     instructions = "Best next Android action for the Task.",
                     criteria = linkedMapOf(
                         ActionType.TAP.id to "Tap a button, icon, item, or link.",
-                        ActionType.DOUBLE_TAP.id to "Double-tap a target.",
-                        ActionType.LONG_PRESS.id to "Long-press a target.",
+                        ActionType.DOUBLE_TAP.id to "Double-tap a target (e.g., like or zoom).",
+                        ActionType.LONG_PRESS.id to "Long-press a target to open menu or select.",
+                        ActionType.DRAG_UP.id to "Drag target upward (sheet, slider, reorder).",
+                        ActionType.DRAG_DOWN.id to "Drag target downward (dismiss sheet, reorder).",
+                        ActionType.DRAG_LEFT.id to "Drag target left (slider or swipe-to-delete row).",
+                        ActionType.DRAG_RIGHT.id to "Drag target right (slider, switch, unlock).",
+                        ActionType.PINCH_ZOOM_IN.id to "Two-finger zoom in on image or map at target.",
+                        ActionType.PINCH_ZOOM_OUT.id to "Two-finger zoom out on image or map at target.",
                         ActionType.INPUT_TEXT.id to "Tap an input field and type text.",
-                        ActionType.SWIPE_UP.id to "Scroll down (swipe up).",
-                        ActionType.SWIPE_DOWN.id to "Scroll up / refresh (swipe down).",
-                        ActionType.SWIPE_LEFT.id to "Swipe left to next tab/page.",
-                        ActionType.SWIPE_RIGHT.id to "Swipe right to previous page/drawer.",
-                        ActionType.PRESS_BACK.id to "Android Back button.",
-                        ActionType.PRESS_HOME.id to "Android Home button.",
-                        ActionType.PRESS_RECENTS.id to "Android Recents switcher.",
-                        ActionType.WAIT.id to "Wait for loading.",
+                        ActionType.CLEAR_TEXT.id to "Tap an input field and clear its text.",
+                        ActionType.PASTE_TEXT.id to "Tap an input field and paste clipboard text.",
+                        ActionType.COPY_TEXT.id to "Copy text from the currently focused field.",
+                        ActionType.SUBMIT_ENTER.id to "Press Enter/Search to submit current input.",
+                        ActionType.SWIPE_UP.id to "Scroll page down (swipe upward).",
+                        ActionType.SWIPE_DOWN.id to "Scroll page up or pull-to-refresh (swipe downward).",
+                        ActionType.SWIPE_LEFT.id to "Swipe left to next tab/page/card.",
+                        ActionType.SWIPE_RIGHT.id to "Swipe right to previous page or drawer.",
+                        ActionType.SCROLL_TO_TOP.id to "Fast scroll all the way to top of page.",
+                        ActionType.SCROLL_TO_BOTTOM.id to "Fast scroll all the way to bottom of page.",
+                        ActionType.PRESS_BACK.id to "Press Android Back button.",
+                        ActionType.PRESS_HOME.id to "Go to Android Home screen.",
+                        ActionType.PRESS_RECENTS.id to "Open Android Recents app switcher.",
+                        ActionType.OPEN_NOTIFICATIONS.id to "Pull down notification shade.",
+                        ActionType.OPEN_QUICK_SETTINGS.id to "Open Android Quick Settings panel.",
+                        ActionType.DISMISS_KEYBOARD.id to "Dismiss/hide the on-screen keyboard.",
+                        ActionType.TAKE_SCREENSHOT.id to "Capture a system screenshot.",
+                        ActionType.WAIT.id to "Wait for loading or animation.",
                         ActionType.COMPLETE.id to "Task fully completed.",
                     ),
                 ),
@@ -407,7 +421,7 @@ object DecisionAgentEngine {
             logicNote = "偵測載入中自動等待"
         }
 
-        // Non-positional actions: execute immediately (only 1 API call total!)
+        // Non-positional actions: execute immediately (1 API call total!)
         if (!chosenAction.requiresTargetPoint) {
             executeNonPositionalAction(chosenAction, service, screenW, screenH)
             _session.update {
@@ -561,7 +575,7 @@ object DecisionAgentEngine {
         var targetPoint = GridMath.cellCenterInRect(selectedCellIndex, fineCols, fineRows, cropRect)
 
         // ------------------------------------------------------------------
-        // Sub-Decision 3 (Optional Micro-Zoom Verification on Very Low Confidence)
+        // Sub-Decision 3 (Optional Micro-Zoom Verification on Low Confidence)
         // ------------------------------------------------------------------
         if (config.microZoomEnabled && fineConf < config.confidenceThreshold) {
             _session.update { it.copy(statusLine = "R$round · 低信心微距複核 (3×3)…") }
@@ -609,7 +623,6 @@ object DecisionAgentEngine {
             )
         }
 
-        // Resolve text input from fused Sub-Decision 1 (0 extra API calls!)
         val chosenInputText: String? = if (chosenAction == ActionType.INPUT_TEXT) {
             when {
                 textCandidates.size == 1 -> textCandidates.first()
@@ -624,22 +637,75 @@ object DecisionAgentEngine {
         }
 
         // ------------------------------------------------------------------
-        // Dispatch Positional Action (non-blocking tap marker)
+        // Dispatch Positional Action
         // ------------------------------------------------------------------
         if (config.showTapMarker) {
             tapMarkerHook?.invoke(targetPoint.x, targetPoint.y)
         }
 
+        val dragDx = screenW * 0.30f
+        val dragDy = screenH * 0.25f
+        val maxX = (screenW - 20).toFloat().coerceAtLeast(1f)
+        val maxY = (screenH - 20).toFloat().coerceAtLeast(1f)
+
         when (chosenAction) {
             ActionType.TAP -> service.performTap(targetPoint.x, targetPoint.y)
             ActionType.DOUBLE_TAP -> service.performDoubleTap(targetPoint.x, targetPoint.y)
             ActionType.LONG_PRESS -> service.performLongPress(targetPoint.x, targetPoint.y)
+            ActionType.DRAG_UP -> service.performDrag(
+                targetPoint.x,
+                targetPoint.y,
+                targetPoint.x,
+                (targetPoint.y - dragDy).coerceIn(20f, maxY),
+            )
+            ActionType.DRAG_DOWN -> service.performDrag(
+                targetPoint.x,
+                targetPoint.y,
+                targetPoint.x,
+                (targetPoint.y + dragDy).coerceIn(20f, maxY),
+            )
+            ActionType.DRAG_LEFT -> service.performDrag(
+                targetPoint.x,
+                targetPoint.y,
+                (targetPoint.x - dragDx).coerceIn(20f, maxX),
+                targetPoint.y,
+            )
+            ActionType.DRAG_RIGHT -> service.performDrag(
+                targetPoint.x,
+                targetPoint.y,
+                (targetPoint.x + dragDx).coerceIn(20f, maxX),
+                targetPoint.y,
+            )
+            ActionType.PINCH_ZOOM_IN -> service.performPinchZoom(
+                targetPoint.x,
+                targetPoint.y,
+                screenW,
+                screenH,
+                zoomIn = true,
+            )
+            ActionType.PINCH_ZOOM_OUT -> service.performPinchZoom(
+                targetPoint.x,
+                targetPoint.y,
+                screenW,
+                screenH,
+                zoomIn = false,
+            )
             ActionType.INPUT_TEXT -> {
                 service.performTap(targetPoint.x, targetPoint.y)
                 delay(160L)
                 if (!chosenInputText.isNullOrEmpty()) {
                     service.performInputText(chosenInputText)
                 }
+            }
+            ActionType.CLEAR_TEXT -> {
+                service.performTap(targetPoint.x, targetPoint.y)
+                delay(140L)
+                service.performClearText()
+            }
+            ActionType.PASTE_TEXT -> {
+                service.performTap(targetPoint.x, targetPoint.y)
+                delay(140L)
+                service.performPasteText()
             }
             else -> Unit
         }
@@ -684,9 +750,17 @@ object DecisionAgentEngine {
             ActionType.SWIPE_DOWN -> service.performSwipe(cx, screenH * 0.28f, cx, screenH * 0.78f, 280L)
             ActionType.SWIPE_LEFT -> service.performSwipe(screenW * 0.84f, cy, screenW * 0.16f, cy, 260L)
             ActionType.SWIPE_RIGHT -> service.performSwipe(screenW * 0.16f, cy, screenW * 0.84f, cy, 260L)
+            ActionType.SCROLL_TO_TOP -> service.performFastScroll(screenW, screenH, toTop = true)
+            ActionType.SCROLL_TO_BOTTOM -> service.performFastScroll(screenW, screenH, toTop = false)
+            ActionType.COPY_TEXT -> service.performCopyFocusedText()
+            ActionType.SUBMIT_ENTER -> service.performSubmitEnter(screenW, screenH)
             ActionType.PRESS_BACK -> service.performGlobalBack()
             ActionType.PRESS_HOME -> service.performGlobalHome()
             ActionType.PRESS_RECENTS -> service.performGlobalRecents()
+            ActionType.OPEN_NOTIFICATIONS -> service.performOpenNotifications()
+            ActionType.OPEN_QUICK_SETTINGS -> service.performOpenQuickSettings()
+            ActionType.DISMISS_KEYBOARD -> service.performGlobalBack()
+            ActionType.TAKE_SCREENSHOT -> service.performTakeScreenshot()
             ActionType.WAIT -> delay(650L)
             else -> Unit
         }

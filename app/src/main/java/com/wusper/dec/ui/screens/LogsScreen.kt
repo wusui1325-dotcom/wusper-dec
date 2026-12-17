@@ -19,7 +19,11 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.Send
+import androidx.compose.material.icons.rounded.Backspace
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.ContentPaste
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.ExpandLess
@@ -28,9 +32,17 @@ import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.HourglassEmpty
 import androidx.compose.material.icons.rounded.Keyboard
+import androidx.compose.material.icons.rounded.KeyboardHide
+import androidx.compose.material.icons.rounded.Notifications
+import androidx.compose.material.icons.rounded.OpenWith
+import androidx.compose.material.icons.rounded.PhotoCamera
 import androidx.compose.material.icons.rounded.Swipe
 import androidx.compose.material.icons.rounded.TouchApp
+import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material.icons.rounded.UnfoldMore
 import androidx.compose.material.icons.rounded.ViewCarousel
+import androidx.compose.material.icons.rounded.ZoomIn
+import androidx.compose.material.icons.rounded.ZoomOut
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -125,11 +137,11 @@ private fun RoundLogCard(log: RoundLog) {
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(14.dp))
-            .background(c.paper)
-            .border(1.dp, if (log.error != null) c.ink else c.hairline, RoundedCornerShape(14.dp))
+            .clip(RoundedCornerShape(16.dp))
+            .background(c.surface)
+            .border(1.dp, c.hairline, RoundedCornerShape(16.dp))
             .clickable { expanded = !expanded }
-            .padding(12.dp),
+            .padding(horizontal = 14.dp, vertical = 11.dp),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Icon(
@@ -148,14 +160,16 @@ private fun RoundLogCard(log: RoundLog) {
                 modifier = Modifier
                     .clip(RoundedCornerShape(99.dp))
                     .background(c.inverseBg)
-                    .padding(horizontal = 7.dp, vertical = 2.dp),
+                    .padding(horizontal = 8.dp, vertical = 2.dp),
             )
             Spacer(Modifier.width(8.dp))
             Text(
                 text = buildString {
                     append(log.actionType.label)
-                    if (log.coarseRegion != null) append(" · ${log.coarseRegion.label}")
-                    if (log.fineCellCode != null) append(" ${log.fineCellCode}")
+                    if (log.coarseRegion != null) {
+                        append(" · ").append(log.coarseRegion.label)
+                        if (log.fineCellCode != null) append(" ").append(log.fineCellCode)
+                    }
                 },
                 color = c.ink,
                 fontSize = 13.sp,
@@ -165,7 +179,7 @@ private fun RoundLogCard(log: RoundLog) {
             Text(
                 text = "${log.totalLatencyMs}ms",
                 color = c.muted,
-                fontSize = 11.sp,
+                fontSize = 11.5.sp,
                 fontFamily = FontFamily.Monospace,
             )
             Spacer(Modifier.width(4.dp))
@@ -179,32 +193,34 @@ private fun RoundLogCard(log: RoundLog) {
 
         if (log.error != null) {
             Spacer(Modifier.height(6.dp))
-            Text(log.error, color = c.ink, fontSize = 12.sp)
+            Text(log.error, color = c.muted, fontSize = 12.sp)
         } else if (log.note.isNotBlank()) {
             Spacer(Modifier.height(4.dp))
             Text(log.note, color = c.muted, fontSize = 11.5.sp)
         }
 
-        if (expanded) {
+        if (expanded && log.subDecisions.isNotEmpty()) {
             Spacer(Modifier.height(8.dp))
             HorizontalDivider(color = c.hairline, thickness = 1.dp)
             Spacer(Modifier.height(8.dp))
             if (log.screenX != null && log.screenY != null) {
                 Text(
-                    text = "座標: (${log.screenX.toInt()}, ${log.screenY.toInt()}) · Token: ${log.totalInputTokens}",
+                    text = "座標 (${log.screenX.toInt()}, ${log.screenY.toInt()}) · 進度 ${"%.1f".format(log.progressScore)}/4 · 完成P=${"%.2f".format(log.taskCompletedProb)}",
                     color = c.muted,
                     fontSize = 11.5.sp,
                     fontFamily = FontFamily.Monospace,
                 )
+                Spacer(Modifier.height(6.dp))
             }
             if (!log.inputText.isNullOrBlank()) {
                 Text(
                     text = "輸入: ${log.inputText}",
                     color = c.ink,
                     fontSize = 12.sp,
+                    fontWeight = FontWeight.Medium,
                 )
+                Spacer(Modifier.height(6.dp))
             }
-            Spacer(Modifier.height(4.dp))
             log.subDecisions.forEach { sub ->
                 Row(
                     modifier = Modifier
@@ -231,11 +247,23 @@ private fun RoundLogCard(log: RoundLog) {
 
 private fun iconForAction(action: ActionType): ImageVector = when (action) {
     ActionType.TAP, ActionType.DOUBLE_TAP, ActionType.LONG_PRESS -> Icons.Rounded.TouchApp
+    ActionType.DRAG_UP, ActionType.DRAG_DOWN, ActionType.DRAG_LEFT, ActionType.DRAG_RIGHT -> Icons.Rounded.OpenWith
+    ActionType.PINCH_ZOOM_IN -> Icons.Rounded.ZoomIn
+    ActionType.PINCH_ZOOM_OUT -> Icons.Rounded.ZoomOut
     ActionType.INPUT_TEXT -> Icons.Rounded.Keyboard
+    ActionType.CLEAR_TEXT -> Icons.Rounded.Backspace
+    ActionType.PASTE_TEXT -> Icons.Rounded.ContentPaste
+    ActionType.COPY_TEXT -> Icons.Rounded.ContentCopy
+    ActionType.SUBMIT_ENTER -> Icons.AutoMirrored.Rounded.Send
     ActionType.SWIPE_UP, ActionType.SWIPE_DOWN, ActionType.SWIPE_LEFT, ActionType.SWIPE_RIGHT -> Icons.Rounded.Swipe
+    ActionType.SCROLL_TO_TOP, ActionType.SCROLL_TO_BOTTOM -> Icons.Rounded.UnfoldMore
     ActionType.PRESS_BACK -> Icons.AutoMirrored.Rounded.ArrowBack
     ActionType.PRESS_HOME -> Icons.Rounded.Home
     ActionType.PRESS_RECENTS -> Icons.Rounded.ViewCarousel
+    ActionType.OPEN_NOTIFICATIONS -> Icons.Rounded.Notifications
+    ActionType.OPEN_QUICK_SETTINGS -> Icons.Rounded.Tune
+    ActionType.DISMISS_KEYBOARD -> Icons.Rounded.KeyboardHide
+    ActionType.TAKE_SCREENSHOT -> Icons.Rounded.PhotoCamera
     ActionType.WAIT -> Icons.Rounded.HourglassEmpty
     ActionType.COMPLETE -> Icons.Rounded.CheckCircle
 }
