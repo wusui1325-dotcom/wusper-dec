@@ -6,13 +6,43 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import org.json.JSONArray
 
+enum class RequestFormat(
+    val id: String,
+    val label: String,
+    val shortLabel: String,
+) {
+    GEMINI_DECISION_2(
+        id = "gemini_decision_2",
+        label = "Gemini Dec 2 格式",
+        shortLabel = "Dec 2",
+    ),
+    OPENROUTER_DECISIONS(
+        id = "openrouter_decisions",
+        label = "OpenRouter 決策格式",
+        shortLabel = "OpenRouter",
+    ),
+    OPENAI_COMPAT(
+        id = "openai_compat",
+        label = "OpenAI 格式",
+        shortLabel = "OpenAI",
+    );
+
+    val isDecisionsProtocol: Boolean
+        get() = this != OPENAI_COMPAT
+
+    companion object {
+        fun fromId(id: String?): RequestFormat =
+            entries.firstOrNull { it.id == id } ?: GEMINI_DECISION_2
+    }
+}
+
 enum class ProviderPreset(
     val id: String,
     val label: String,
     val defaultUrl: String,
     val defaultModel: String,
     val defaultAuthMode: AuthHeaderMode,
-    val isDecisionsApi: Boolean,
+    val defaultRequestFormat: RequestFormat,
     val recommended: Boolean = false,
 ) {
     GEMINI_DECISION_2(
@@ -21,7 +51,7 @@ enum class ProviderPreset(
         defaultUrl = "https://generativelanguage.googleapis.com/v1beta/decisions",
         defaultModel = "gemini-decision-2",
         defaultAuthMode = AuthHeaderMode.X_GOOG_API_KEY,
-        isDecisionsApi = true,
+        defaultRequestFormat = RequestFormat.GEMINI_DECISION_2,
         recommended = true,
     ),
     GEMINI_DECISION_1(
@@ -30,7 +60,7 @@ enum class ProviderPreset(
         defaultUrl = "https://generativelanguage.googleapis.com/v1beta/decisions",
         defaultModel = "gemini-decision-1",
         defaultAuthMode = AuthHeaderMode.X_GOOG_API_KEY,
-        isDecisionsApi = true,
+        defaultRequestFormat = RequestFormat.GEMINI_DECISION_2,
     ),
     OPENROUTER_DECISION_2(
         id = "openrouter_decision_2",
@@ -38,28 +68,22 @@ enum class ProviderPreset(
         defaultUrl = "https://openrouter.ai/api/v1/decisions",
         defaultModel = "google/gemini-decision-2",
         defaultAuthMode = AuthHeaderMode.BEARER,
-        isDecisionsApi = true,
+        defaultRequestFormat = RequestFormat.OPENROUTER_DECISIONS,
     ),
-    CUSTOM_DECISIONS_API(
-        id = "custom_decisions",
-        label = "自訂決策 API",
+    OTHER(
+        id = "other",
+        label = "其他 / 自訂",
         defaultUrl = "",
         defaultModel = "gemini-decision-2",
         defaultAuthMode = AuthHeaderMode.BEARER,
-        isDecisionsApi = true,
-    ),
-    CUSTOM_OPENAI_COMPAT(
-        id = "custom_openai",
-        label = "自訂 OpenAI 相容",
-        defaultUrl = "https://api.openai.com/v1/chat/completions",
-        defaultModel = "gpt-4o-mini",
-        defaultAuthMode = AuthHeaderMode.BEARER,
-        isDecisionsApi = false,
+        defaultRequestFormat = RequestFormat.GEMINI_DECISION_2,
     );
 
     companion object {
-        fun fromId(id: String?): ProviderPreset =
-            entries.firstOrNull { it.id == id } ?: GEMINI_DECISION_2
+        fun fromId(id: String?): ProviderPreset = when (id) {
+            "custom_decisions", "custom_openai" -> OTHER
+            else -> entries.firstOrNull { it.id == id } ?: GEMINI_DECISION_2
+        }
     }
 }
 
@@ -113,6 +137,7 @@ enum class ThemeMode(val id: Int, val label: String) {
 
 data class AppConfig(
     val provider: ProviderPreset = ProviderPreset.GEMINI_DECISION_2,
+    val requestFormat: RequestFormat = ProviderPreset.GEMINI_DECISION_2.defaultRequestFormat,
     val endpointUrl: String = ProviderPreset.GEMINI_DECISION_2.defaultUrl,
     val modelId: String = ProviderPreset.GEMINI_DECISION_2.defaultModel,
     val apiKey: String = "",
@@ -135,6 +160,7 @@ data class AppConfig(
 object ConfigStore {
     private const val PREFS_NAME = "wusper_dec_config_v1"
     private const val KEY_PROVIDER = "provider"
+    private const val KEY_REQUEST_FORMAT = "request_format"
     private const val KEY_ENDPOINT = "endpoint"
     private const val KEY_MODEL = "model"
     private const val KEY_API_KEY = "api_key"
@@ -161,7 +187,14 @@ object ConfigStore {
         synchronized(this) {
             if (initialized) return
             val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            val provider = ProviderPreset.fromId(prefs.getString(KEY_PROVIDER, null))
+            val rawProviderId = prefs.getString(KEY_PROVIDER, null)
+            val provider = ProviderPreset.fromId(rawProviderId)
+            val savedFormatId = prefs.getString(KEY_REQUEST_FORMAT, null)
+            val requestFormat = when {
+                savedFormatId != null -> RequestFormat.fromId(savedFormatId)
+                rawProviderId == "custom_openai" -> RequestFormat.OPENAI_COMPAT
+                else -> provider.defaultRequestFormat
+            }
             val snippetsJson = prefs.getString(KEY_SNIPPETS, "[]") ?: "[]"
             val snippets = runCatching {
                 val arr = JSONArray(snippetsJson)
@@ -170,6 +203,7 @@ object ConfigStore {
 
             _config.value = AppConfig(
                 provider = provider,
+                requestFormat = requestFormat,
                 endpointUrl = prefs.getString(KEY_ENDPOINT, provider.defaultUrl) ?: provider.defaultUrl,
                 modelId = prefs.getString(KEY_MODEL, provider.defaultModel) ?: provider.defaultModel,
                 apiKey = prefs.getString(KEY_API_KEY, "") ?: "",
@@ -204,6 +238,7 @@ object ConfigStore {
         next.quickSnippets.forEach { arr.put(it) }
         prefs.edit()
             .putString(KEY_PROVIDER, next.provider.id)
+            .putString(KEY_REQUEST_FORMAT, next.requestFormat.id)
             .putString(KEY_ENDPOINT, next.endpointUrl)
             .putString(KEY_MODEL, next.modelId)
             .putString(KEY_API_KEY, next.apiKey)

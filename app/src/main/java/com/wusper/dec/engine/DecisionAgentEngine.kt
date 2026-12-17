@@ -431,7 +431,7 @@ object DecisionAgentEngine {
         var fineConf: Float
 
         try {
-            if (config.gridMode == GridMode.GRID_256 && config.provider.isDecisionsApi) {
+            if (config.gridMode == GridMode.GRID_256 && config.requestFormat.isDecisionsProtocol) {
                 // Gemini Decisions API caps choice at 255 options; for 256 (16x16), split into top/bottom 128 halves
                 _session.update { it.copy(statusLine = "R$round · ${chosenRegion.label} → 256格分半…") }
                 val full256Bitmap = GridOverlayRenderer.drawFineGridOverlay(cropped, 16, 16, startIndex = 1)

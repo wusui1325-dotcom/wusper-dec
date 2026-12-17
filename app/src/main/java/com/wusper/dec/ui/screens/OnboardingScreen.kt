@@ -33,6 +33,7 @@ import androidx.compose.material.icons.rounded.AccessibilityNew
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Code
 import androidx.compose.material.icons.rounded.GridOn
 import androidx.compose.material.icons.rounded.Hub
 import androidx.compose.material.icons.rounded.Key
@@ -65,9 +66,11 @@ import com.wusper.dec.engine.DecisionsApiClient
 import com.wusper.dec.model.AppConfig
 import com.wusper.dec.model.ConfigStore
 import com.wusper.dec.model.ProviderPreset
+import com.wusper.dec.model.RequestFormat
 import com.wusper.dec.service.FloatingOverlayService
 import com.wusper.dec.ui.components.FlatInputField
 import com.wusper.dec.ui.components.FlatPillButton
+import com.wusper.dec.ui.components.FlatSegmentedCapsule
 import com.wusper.dec.ui.components.HelpCircleButton
 import com.wusper.dec.ui.theme.LocalWusperColors
 import kotlinx.coroutines.launch
@@ -156,7 +159,7 @@ fun OnboardingScreen(
                     OnboardingFeatureChip(
                         icon = Icons.Rounded.AutoAwesome,
                         title = "Gemini Decision 2 模板",
-                        help = "原生串接 Gemini Decisions API（0 輸出 token、毫秒級多選與布林決策），同時相容自訂決策網址與 OpenAI 相容模型。",
+                        help = "原生串接 Gemini Decisions API（0 輸出 token、毫秒級多選與布林決策）；其他自訂端點預設採用 Gemini Decision 2 請求格式，亦可切換為 OpenAI 格式。",
                     )
                     Spacer(Modifier.height(10.dp))
                     OnboardingFeatureChip(
@@ -180,7 +183,7 @@ fun OnboardingScreen(
                         Spacer(Modifier.width(8.dp))
                         HelpCircleButton(
                             title = "BYOK（自備金鑰）",
-                            explanation = "金鑰僅儲存在本機，直接呼叫你指定的端點。推薦使用 Google AI Studio 的 Gemini Decision 2（免費額度即可開始）。",
+                            explanation = "金鑰僅儲存在本機，直接呼叫你指定的端點。推薦使用 Google AI Studio 的 Gemini Decision 2；若選擇「其他 / 自訂」，預設沿用 Gemini Decision 2 請求格式，亦可切換為 OpenAI 格式。",
                         )
                     }
                     Spacer(Modifier.height(14.dp))
@@ -199,6 +202,7 @@ fun OnboardingScreen(
                                     ConfigStore.update(context) { cur ->
                                         cur.copy(
                                             provider = preset,
+                                            requestFormat = preset.defaultRequestFormat,
                                             endpointUrl = preset.defaultUrl.ifBlank { cur.endpointUrl },
                                             modelId = preset.defaultModel,
                                             authHeaderMode = preset.defaultAuthMode,
@@ -237,13 +241,46 @@ fun OnboardingScreen(
                         }
                     }
 
-                    Spacer(Modifier.height(8.dp))
+                    if (config.provider == ProviderPreset.OTHER) {
+                        Spacer(Modifier.height(6.dp))
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.Rounded.Code, contentDescription = null, tint = c.muted, modifier = Modifier.size(15.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("請求格式", color = c.ink, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
+                            Spacer(Modifier.width(6.dp))
+                            HelpCircleButton(
+                                title = "自訂端點請求格式",
+                                explanation = "預設使用 Gemini Decision 2 請求格式（model + input + questions），亦可切換至 OpenAI 格式（已移除不適用的 temperature 與 response_format 參數）。",
+                            )
+                        }
+                        Spacer(Modifier.height(6.dp))
+                        FlatSegmentedCapsule(
+                            options = listOf(
+                                RequestFormat.GEMINI_DECISION_2 to RequestFormat.GEMINI_DECISION_2.shortLabel,
+                                RequestFormat.OPENAI_COMPAT to RequestFormat.OPENAI_COMPAT.shortLabel,
+                            ),
+                            selected = if (config.requestFormat == RequestFormat.OPENAI_COMPAT) {
+                                RequestFormat.OPENAI_COMPAT
+                            } else {
+                                RequestFormat.GEMINI_DECISION_2
+                            },
+                            onSelect = { fmt ->
+                                ConfigStore.update(context) { it.copy(requestFormat = fmt) }
+                            },
+                        )
+                    }
+
+                    Spacer(Modifier.height(10.dp))
                     FlatInputField(
                         icon = Icons.Rounded.Link,
                         label = "API 網址",
                         value = config.endpointUrl,
                         onValueChange = { v -> ConfigStore.update(context) { it.copy(endpointUrl = v) } },
-                        placeholder = "https://generativelanguage.googleapis.com/v1beta/decisions",
+                        placeholder = when (config.requestFormat) {
+                            RequestFormat.GEMINI_DECISION_2 -> "https://generativelanguage.googleapis.com/v1beta/decisions"
+                            RequestFormat.OPENROUTER_DECISIONS -> "https://openrouter.ai/api/v1/decisions"
+                            RequestFormat.OPENAI_COMPAT -> "https://api.openai.com/v1/chat/completions"
+                        },
                         helpText = "預設填入所選模型的標準端點，亦可自由修改為自架代理或相容網址。",
                     )
                     Spacer(Modifier.height(10.dp))
@@ -365,6 +402,7 @@ fun OnboardingScreen(
                     Spacer(Modifier.height(16.dp))
 
                     SummaryRow(Icons.Rounded.Hub, "模型", config.modelId.ifBlank { "未設定" })
+                    SummaryRow(Icons.Rounded.Code, "格式", config.requestFormat.label)
                     SummaryRow(Icons.Rounded.GridOn, "格網", config.gridMode.label)
                     SummaryRow(Icons.Rounded.Speed, "輪數上限", "${config.maxRounds} 輪")
                     SummaryRow(Icons.Rounded.Layers, "懸浮窗", if (overlayGranted) "已授權" else "待授權")

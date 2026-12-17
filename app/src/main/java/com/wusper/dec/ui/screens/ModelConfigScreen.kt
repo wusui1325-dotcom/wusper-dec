@@ -18,6 +18,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.Code
 import androidx.compose.material.icons.rounded.HighQuality
 import androidx.compose.material.icons.rounded.Hub
 import androidx.compose.material.icons.rounded.Key
@@ -47,10 +48,12 @@ import com.wusper.dec.model.AuthHeaderMode
 import com.wusper.dec.model.ConfigStore
 import com.wusper.dec.model.ImageResolution
 import com.wusper.dec.model.ProviderPreset
+import com.wusper.dec.model.RequestFormat
 import com.wusper.dec.ui.components.FlatInputField
 import com.wusper.dec.ui.components.FlatPillButton
 import com.wusper.dec.ui.components.FlatSectionBlock
 import com.wusper.dec.ui.components.FlatSegmentedCapsule
+import com.wusper.dec.ui.components.HelpCircleButton
 import com.wusper.dec.ui.theme.LocalWusperColors
 import kotlinx.coroutines.launch
 
@@ -74,7 +77,7 @@ fun ModelConfigScreen(config: AppConfig) {
             icon = Icons.Rounded.AutoAwesome,
             title = "決策模型預設",
             helpTitle = "為何推薦 Gemini Decision 2？",
-            helpText = "Gemini Decision 2 是原生多模態決策模型：0 輸出 token、毫秒級延遲，支援單次傳圖同時判定 noul（布林）、choice（最多 255 選項）與 score（評分），極適合螢幕精準定位與邏輯分支。亦可選擇其他供應商或自訂網址。",
+            helpText = "Gemini Decision 2 是原生多模態決策模型：0 輸出 token、毫秒級延遲，支援單次傳圖同時判定 noul（布林）、choice（最多 255 選項）與 score（評分）。選擇「其他 / 自訂」時預設採用 Gemini Decision 2 請求格式，亦可隨時切換為 OpenAI 格式。",
         ) {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 ProviderPreset.entries.forEach { preset ->
@@ -89,6 +92,7 @@ fun ModelConfigScreen(config: AppConfig) {
                                 ConfigStore.update(context) { cur ->
                                     cur.copy(
                                         provider = preset,
+                                        requestFormat = preset.defaultRequestFormat,
                                         endpointUrl = preset.defaultUrl.ifBlank { cur.endpointUrl },
                                         modelId = preset.defaultModel,
                                         authHeaderMode = preset.defaultAuthMode,
@@ -133,14 +137,40 @@ fun ModelConfigScreen(config: AppConfig) {
             icon = Icons.Rounded.Key,
             title = "連線與金鑰 (BYOK)",
             helpTitle = "BYOK 連線設定",
-            helpText = "所有金鑰僅儲存在本機 SharedPreferences，絕不上傳第三方伺服器。支援填入任何自訂反向代理網址或 OpenAI 相容端點。",
+            helpText = "所有金鑰僅儲存在本機 SharedPreferences，絕不上傳第三方伺服器。自訂端點預設使用 Gemini Decision 2 請求格式，亦可切換至 OpenAI 格式（已依官方文件移除 temperature、response_format 等不適用參數）。",
         ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.Rounded.Code, contentDescription = null, tint = c.muted, modifier = Modifier.size(15.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("請求格式", color = c.ink, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
+                Spacer(Modifier.width(6.dp))
+                HelpCircleButton(
+                    title = "請求格式說明",
+                    explanation = "• Dec 2（預設）：Google 官方 /v1beta/decisions 格式（model + input + questions）。\n• OpenRouter：OpenRouter 官方 /api/v1/decisions 格式（model + state + questions）。\n• OpenAI：標準 chat/completions 格式，僅保留 model + messages，移除不適用的 temperature 與 response_format。",
+                )
+            }
+            Spacer(Modifier.height(6.dp))
+            FlatSegmentedCapsule(
+                options = RequestFormat.entries.map { it to it.shortLabel },
+                selected = config.requestFormat,
+                onSelect = { fmt ->
+                    ConfigStore.update(context) { cur ->
+                        cur.copy(requestFormat = fmt)
+                    }
+                },
+            )
+
+            Spacer(Modifier.height(12.dp))
             FlatInputField(
                 icon = Icons.Rounded.Link,
                 label = "端點網址",
                 value = config.endpointUrl,
                 onValueChange = { v -> ConfigStore.update(context) { it.copy(endpointUrl = v) } },
-                placeholder = "https://generativelanguage.googleapis.com/v1beta/decisions",
+                placeholder = when (config.requestFormat) {
+                    RequestFormat.GEMINI_DECISION_2 -> "https://generativelanguage.googleapis.com/v1beta/decisions"
+                    RequestFormat.OPENROUTER_DECISIONS -> "https://openrouter.ai/api/v1/decisions"
+                    RequestFormat.OPENAI_COMPAT -> "https://api.openai.com/v1/chat/completions"
+                },
             )
             Spacer(Modifier.height(10.dp))
             FlatInputField(
@@ -148,7 +178,11 @@ fun ModelConfigScreen(config: AppConfig) {
                 label = "模型代碼",
                 value = config.modelId,
                 onValueChange = { v -> ConfigStore.update(context) { it.copy(modelId = v) } },
-                placeholder = "gemini-decision-2",
+                placeholder = when (config.requestFormat) {
+                    RequestFormat.GEMINI_DECISION_2 -> "gemini-decision-2"
+                    RequestFormat.OPENROUTER_DECISIONS -> "google/gemini-decision-2"
+                    RequestFormat.OPENAI_COMPAT -> "gpt-4o-mini"
+                },
             )
             Spacer(Modifier.height(10.dp))
             FlatInputField(
