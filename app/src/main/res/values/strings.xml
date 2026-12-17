@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Wusper Dec</string>
+    <string name="accessibility_service_label">Wusper Dec 自動操作引擎</string>
+    <string name="accessibility_service_description">執行由使用者啟動的決策模型螢幕點擊、滑動、輸入文字與截圖判定。</string>
+</resources>

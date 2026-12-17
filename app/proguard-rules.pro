@@ -1,0 +1,3 @@
+-keep class com.wusper.dec.service.** { *; }
+-keep class com.wusper.dec.model.** { *; }
+-dontwarn org.json.**
